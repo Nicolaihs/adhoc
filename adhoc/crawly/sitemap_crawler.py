@@ -106,7 +106,45 @@ def parse_args() -> argparse.Namespace:
 		default=0.25,
 		help="Random jitter ratio applied to each backoff delay (default: 0.25)",
 	)
+	parser.add_argument(
+		"--fetch-delay-min",
+		type=float,
+		default=0.75,
+		help="Minimum delay in seconds between fetches (default: 0.75)",
+	)
+	parser.add_argument(
+		"--fetch-delay-max",
+		type=float,
+		default=1.5,
+		help="Maximum delay in seconds between fetches (default: 1.5)",
+	)
 	return parser.parse_args()
+
+
+def log_startup_settings(args: argparse.Namespace) -> None:
+	sitemap_path = args.sitemap if args.sitemap else "<none>"
+	LOGGER.info("Startup settings")
+	LOGGER.info("db_path=%s", args.db)
+	LOGGER.info("sitemap_path=%s", sitemap_path)
+	LOGGER.info("timeout_seconds=%.3f", args.timeout)
+	LOGGER.info("user_agent=%s", args.user_agent)
+	LOGGER.info("max_pages=%s", args.max_pages)
+	LOGGER.info("max_retries=%d", args.max_retries)
+	LOGGER.info("retry_backoff_base_seconds=%.3f", args.retry_backoff_base)
+	LOGGER.info("retry_backoff_max_seconds=%.3f", args.retry_backoff_max)
+	LOGGER.info("retry_jitter_ratio=%.3f", args.retry_jitter_ratio)
+	LOGGER.info("fetch_delay_min_seconds=%.3f", args.fetch_delay_min)
+	LOGGER.info("fetch_delay_max_seconds=%.3f", args.fetch_delay_max)
+
+	for attempt_index in range(max(args.max_retries, 0) + 1):
+		base_delay = min(args.retry_backoff_base * (2**attempt_index), args.retry_backoff_max)
+		max_delay = base_delay + max(base_delay * args.retry_jitter_ratio, 0.0)
+		LOGGER.info(
+			"retry_delay_window_attempt_%d_seconds=[%.3f, %.3f]",
+			attempt_index + 1,
+			base_delay,
+			max_delay,
+		)
 
 
 def init_db(conn: sqlite3.Connection) -> None:
@@ -448,6 +486,8 @@ def run_retrievals(
 	timeout: float,
 	user_agent: str,
 	max_pages: int | None,
+	fetch_delay_min: float,
+	fetch_delay_max: float,
 	max_retries: int,
 	retry_backoff_base: float,
 	retry_backoff_max: float,
@@ -465,7 +505,16 @@ def run_retrievals(
 		print("No pending or missing retrievals found.")
 		return
 
-	for url in urls:
+	delay_low = min(fetch_delay_min, fetch_delay_max)
+	delay_high = max(fetch_delay_min, fetch_delay_max)
+
+	for index, url in enumerate(urls):
+		if index > 0 and delay_high > 0:
+			delay = random.uniform(max(delay_low, 0.0), delay_high)
+			if verbose:
+				print(f"[WAIT] Sleeping {delay:.2f}s before next fetch")
+			time.sleep(delay)
+
 		stats.fetch_attempted += 1
 		status, error, attempts_used, html = fetch_url(
 			url=url,
@@ -562,6 +611,11 @@ def print_stats(stats: Stats, sitemap_used: bool, elapsed_seconds: float) -> Non
 
 def main() -> None:
 	args = parse_args()
+	logging.basicConfig(
+		level=logging.INFO,
+		format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+	)
+	log_startup_settings(args)
 	db_path = Path(args.db)
 	sitemap_path = Path(args.sitemap) if args.sitemap else None
 
@@ -581,6 +635,8 @@ def main() -> None:
 			timeout=args.timeout,
 			user_agent=args.user_agent,
 			max_pages=args.max_pages,
+			fetch_delay_min=args.fetch_delay_min,
+			fetch_delay_max=args.fetch_delay_max,
 			max_retries=args.max_retries,
 			retry_backoff_base=args.retry_backoff_base,
 			retry_backoff_max=args.retry_backoff_max,
